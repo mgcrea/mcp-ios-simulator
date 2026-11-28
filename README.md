@@ -174,7 +174,7 @@ changes nothing: it only reads what `launch` started capturing, so it goes where
 | `ios_simulator_get_crash_log`    |               | One report: exception, termination, faulting thread                      |
 | `ios_simulator_tap`              | ✓             | Tap a point                                                              |
 | `ios_simulator_tap_element`      | ✓             | Tap by identifier, label or predicate                                    |
-| `ios_simulator_swipe`            | ✓             | Drag between two points                                                  |
+| `ios_simulator_swipe`            | ✓             | Drag between two points, or hold first to drag and drop                  |
 | `ios_simulator_type`             | ✓             | Type into the focused field, or a named one                              |
 | `ios_simulator_press_button`     | ✓             | Home                                                                     |
 | `ios_simulator_power`            | ✓             | Boot or shut down; never implicit                                        |

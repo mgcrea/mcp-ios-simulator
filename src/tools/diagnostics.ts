@@ -50,6 +50,12 @@ export const diagnose = async (
 ): Promise<Diagnosis> => {
   const problems: string[] = [];
   const nextSteps: string[] = [];
+  /** A refusal as a problem, and its remedy, when it has one, as the next step. */
+  const refused = (err: unknown): void => {
+    problems.push(err instanceof Error ? err.message : String(err));
+    const remedy = (err as { remedy?: string }).remedy;
+    if (remedy) nextSteps.push(remedy);
+  };
   const writes = ctx.allowWrites ? "enabled" : "disabled";
 
   let simulators: SimulatorSummary[] = [];
@@ -98,9 +104,7 @@ export const diagnose = async (
     // simulator" only repeats the line above. A named one that does not
     // resolve is a different problem, and booting it would fail.
     if (booted.length > 0 || (deviceHint ?? client.defaultSimulatorId) !== undefined) {
-      problems.push(err instanceof Error ? err.message : String(err));
-      const remedy = (err as { remedy?: string }).remedy;
-      if (remedy) nextSteps.push(remedy);
+      refused(err);
     }
   }
 
@@ -129,15 +133,13 @@ export const diagnose = async (
   );
 
   let url = client.wdaUrl();
-  let refused = false;
+  let elsewhere = false;
   if (target) {
     try {
       url = await client.runnerUrl(target);
     } catch (err) {
-      refused = true;
-      problems.push(err instanceof Error ? err.message : String(err));
-      const remedy = (err as { remedy?: string }).remedy;
-      if (remedy) nextSteps.push(remedy);
+      elsewhere = true;
+      refused(err);
     }
   }
   const port = portOf(url) ?? client.wdaPort;
@@ -145,7 +147,7 @@ export const diagnose = async (
   const owner = listeners.find((l) => l.port === port && l.udid)?.udid;
   if (owner) wda.boundTo = owner;
 
-  if (refused) {
+  if (elsewhere) {
     wda.error = "Not probed: the runner on this port belongs to another simulator.";
   } else {
     try {

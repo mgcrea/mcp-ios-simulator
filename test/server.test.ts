@@ -108,6 +108,26 @@ describe("simctl error envelopes", () => {
 });
 
 describe("configuration", () => {
+  it("keeps the default for a malformed number, and names the variable it ignored", () => {
+    const config = loadConfig(
+      { IOS_SIMULATOR_TIMEOUT_MS: "120s", IOS_SIMULATOR_WDA_PORT: "9100" },
+      ABSENT_CONFIG,
+    );
+    expect(config.execTimeoutMs).toBe(loadConfig({}, ABSENT_CONFIG).execTimeoutMs);
+    expect(config.wdaPort).toBe(9100);
+    expect(config.ignoredEnv).toEqual(['IOS_SIMULATOR_TIMEOUT_MS="120s" is not an integer']);
+  });
+
+  it("reports an ignored environment variable in diagnostics without failing it", async () => {
+    const result = await (
+      await connect({ IOS_SIMULATOR_WDA_TIMEOUT_MS: "5 seconds" })
+    ).call("ios_simulator_diagnostics");
+    expect(result.ignoredEnv).toEqual([
+      'IOS_SIMULATOR_WDA_TIMEOUT_MS="5 seconds" is not an integer',
+    ]);
+    expect((result.problems as string[]).join(" ")).not.toContain("IOS_SIMULATOR_WDA_TIMEOUT_MS");
+  });
+
   it("defaults writes ON, which is the one place this server differs from the fleet", () => {
     expect(loadConfig({}, ABSENT_CONFIG).allowWrites).toBe(true);
   });

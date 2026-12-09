@@ -75,7 +75,15 @@ const ConfigSchema = z
     // ios_simulator_diagnostics reports all of it as data instead.
   });
 
-export type Config = z.infer<typeof ConfigSchema>;
+export type Config = z.infer<typeof ConfigSchema> & {
+  /**
+   * Environment variables that were set but could not be read, so the config
+   * file's value or the default applied instead. Never an error, because a
+   * server that exits on startup loses its own message; the startup banner and
+   * ios_simulator_diagnostics report these instead.
+   */
+  ignoredEnv?: readonly string[];
+};
 
 const trimmed = (value: string | undefined): string | undefined => {
   const t = value?.trim();
@@ -86,13 +94,6 @@ const parseBool = (value: string | undefined): boolean | undefined => {
   const t = trimmed(value);
   if (t === undefined) return undefined;
   return ["1", "true", "yes", "on"].includes(t.toLowerCase());
-};
-
-const parseIntOpt = (value: string | undefined): number | undefined => {
-  const t = trimmed(value);
-  if (t === undefined) return undefined;
-  const n = Number(t);
-  return Number.isInteger(n) ? n : undefined;
 };
 
 /** Whitespace-separated, so `IOS_SIMULATOR_LAUNCH_ARGS="-DemoMode -NoCloud"` works. */
@@ -132,25 +133,35 @@ export const loadConfig = (
   configPath: string = defaultConfigPath(env),
 ): Config => {
   const file = readConfigFile(configPath);
+  const ignoredEnv: string[] = [];
+  const parseIntEnv = (name: string): number | undefined => {
+    const t = trimmed(env[name]);
+    if (t === undefined) return undefined;
+    const n = Number(t);
+    if (Number.isInteger(n)) return n;
+    ignoredEnv.push(`${name}="${t}" is not an integer`);
+    return undefined;
+  };
   const pick = <K extends keyof Config>(
     fromEnv: Config[K] | undefined,
     key: K,
   ): Config[K] | undefined => fromEnv ?? file[key];
 
-  return ConfigSchema.parse({
+  const config: Config = ConfigSchema.parse({
     simulatorId: pick(trimmed(env.IOS_SIMULATOR_ID), "simulatorId"),
     wdaUrl: pick(trimmed(env.IOS_SIMULATOR_WDA_URL), "wdaUrl"),
-    wdaPort: pick(parseIntOpt(env.IOS_SIMULATOR_WDA_PORT), "wdaPort"),
-    wdaTimeoutMs: pick(parseIntOpt(env.IOS_SIMULATOR_WDA_TIMEOUT_MS), "wdaTimeoutMs"),
-    execTimeoutMs: pick(parseIntOpt(env.IOS_SIMULATOR_TIMEOUT_MS), "execTimeoutMs"),
+    wdaPort: pick(parseIntEnv("IOS_SIMULATOR_WDA_PORT"), "wdaPort"),
+    wdaTimeoutMs: pick(parseIntEnv("IOS_SIMULATOR_WDA_TIMEOUT_MS"), "wdaTimeoutMs"),
+    execTimeoutMs: pick(parseIntEnv("IOS_SIMULATOR_TIMEOUT_MS"), "execTimeoutMs"),
     allowWrites: pick(parseBool(env.IOS_SIMULATOR_ALLOW_WRITES), "allowWrites"),
     launchArgs: pick(parseArgs(env.IOS_SIMULATOR_LAUNCH_ARGS), "launchArgs"),
     outputDir: pick(trimmed(env.IOS_SIMULATOR_OUTPUT_DIR), "outputDir"),
     crashReportsDir: pick(trimmed(env.IOS_SIMULATOR_CRASH_REPORTS_DIR), "crashReportsDir"),
-    maxTreeBytes: pick(parseIntOpt(env.IOS_SIMULATOR_MAX_TREE_BYTES), "maxTreeBytes"),
+    maxTreeBytes: pick(parseIntEnv("IOS_SIMULATOR_MAX_TREE_BYTES"), "maxTreeBytes"),
     xcrunPath: pick(trimmed(env.IOS_SIMULATOR_XCRUN_PATH), "xcrunPath"),
     sipsPath: pick(trimmed(env.IOS_SIMULATOR_SIPS_PATH), "sipsPath"),
     plutilPath: pick(trimmed(env.IOS_SIMULATOR_PLUTIL_PATH), "plutilPath"),
     openPath: pick(trimmed(env.IOS_SIMULATOR_OPEN_PATH), "openPath"),
   });
+  return ignoredEnv.length > 0 ? { ...config, ignoredEnv } : config;
 };

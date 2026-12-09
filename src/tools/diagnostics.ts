@@ -33,6 +33,11 @@ export type Diagnosis = {
     state?: unknown;
     error?: string;
   };
+  /**
+   * Environment variables set but unreadable, whose setting therefore had no
+   * effect. Kept out of `problems`: the simulator can be perfectly usable.
+   */
+  ignoredEnv?: readonly string[];
   problems: string[];
   nextSteps: string[];
 };
@@ -43,6 +48,9 @@ export type Diagnosis = {
  * and each of those looks much like the others from the outside. This one
  * collects all of it as data and names which half is missing.
  */
+const ignored = (ctx: ToolContext): Pick<Diagnosis, "ignoredEnv"> =>
+  ctx.config.ignoredEnv?.length ? { ignoredEnv: ctx.config.ignoredEnv } : {};
+
 export const diagnose = async (
   client: SimulatorClient,
   ctx: ToolContext,
@@ -72,6 +80,7 @@ export const diagnose = async (
       simulators: [],
       counts: { total: 0, booted: 0, unavailable: 0 },
       wda: { url: client.wdaUrl(), port: client.wdaPort, reachable: false },
+      ...ignored(ctx),
       problems,
       nextSteps,
     };
@@ -196,6 +205,7 @@ export const diagnose = async (
       : {}),
     ...(display ? { display } : {}),
     wda,
+    ...ignored(ctx),
     problems,
     nextSteps,
   };

@@ -73,6 +73,35 @@ describe("lifecycle", () => {
     expect(result.rebooted).toBe(true);
   });
 
+  it("waits for the reboot after an erase to finish, as power does", async () => {
+    // `simctl boot` returns long before the device is usable, and the next tool
+    // would land on a half-booted simulator.
+    const log: ExecCall[] = [];
+    const result = await (
+      await connect({}, { exec: execMock({ log }) })
+    ).call("ios_simulator_erase", { device: BOOTED_UDID, confirm: true, wait_ms: 5000 });
+    const verbs = log.map((call) => call.args[1]);
+    expect(verbs.indexOf("bootstatus")).toBeGreaterThan(verbs.indexOf("boot"));
+    expect(result.warning).toBeUndefined();
+  });
+
+  it("says the reboot after an erase is unfinished when bootstatus outlives wait_ms", async () => {
+    const base = execMock();
+    const exec: ExecImpl = async (path, args, timeoutMs) => {
+      if (args.includes("bootstatus")) {
+        expect(timeoutMs).toBe(1500);
+        throw new CommandTimeoutError(`${path} ${args.join(" ")}`, timeoutMs);
+      }
+      return base(path, args, timeoutMs);
+    };
+    const result = await (
+      await connect({}, { exec })
+    ).call("ios_simulator_erase", { device: BOOTED_UDID, confirm: true, wait_ms: 1500 });
+    expect(result.isToolError).toBe(false);
+    expect(result.erased).toBe(true);
+    expect(String(result.warning)).toContain("Not finished booting after 1500ms");
+  });
+
   it("opens DeviceHub when there is no Simulator.app, as on Xcode 27", async () => {
     const log: ExecCall[] = [];
     const result = await (

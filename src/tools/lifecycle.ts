@@ -67,6 +67,42 @@ export const registerListTool = (server: McpServer, client: SimulatorClient): vo
   );
 };
 
+const waitArg = z
+  .number()
+  .int()
+  .min(0)
+  .max(300_000)
+  .default(60_000)
+  .describe("How long to wait for a boot to complete before reporting what it saw.");
+
+/**
+ * Wait for a boot this server started to finish, and say why it could not.
+ *
+ * Waits on bootstatus rather than trusting the exit code or the listed state:
+ * `simctl boot` returns as soon as CoreSimulator has accepted the request, and
+ * `list` already says "Booted" then, well before the device is usable. Every
+ * tool after this one would fail on a half-booted one.
+ *
+ * Resolves to a warning for the result, or undefined once the device is ready.
+ */
+const waitForBoot = async (
+  client: SimulatorClient,
+  udid: string,
+  waitMs: number,
+): Promise<string | undefined> => {
+  if (waitMs === 0) return "Not waited for, since wait_ms is 0: it may still be starting up.";
+  try {
+    await client.simctl.bootstatus(udid, waitMs);
+    return undefined;
+  } catch (err) {
+    return err instanceof CommandTimeoutError
+      ? `Not finished booting after ${waitMs}ms. Raise wait_ms, or check Xcode.`
+      : `Booted, but could not confirm it finished: ${
+          err instanceof Error ? err.message : String(err)
+        }`;
+  }
+};
+
 export const registerLifecycleTools = (server: McpServer, client: SimulatorClient): void => {
   server.registerTool(
     "ios_simulator_power",
@@ -90,13 +126,7 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
               "screen is visible. A `boot` on its own is headless, " +
               "which is fine for an agent and confusing for a person watching.",
           ),
-        wait_ms: z
-          .number()
-          .int()
-          .min(0)
-          .max(300_000)
-          .default(60_000)
-          .describe("How long to wait for a boot to complete before reporting what it saw."),
+        wait_ms: waitArg,
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
@@ -141,26 +171,7 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
             });
         }
 
-        // Wait on bootstatus rather than trust the exit code or the listed
-        // state: `simctl boot` returns as soon as CoreSimulator has accepted
-        // the request, and `list` already says "Booted" then, well before the
-        // device is usable. Every tool after this one would fail on a
-        // half-booted one.
-        let ready = already;
-        let waitWarning = `Not waited for, since wait_ms is 0: it may still be starting up.`;
-        if (!already && wait_ms > 0) {
-          try {
-            await client.simctl.bootstatus(target.id, wait_ms);
-            ready = true;
-          } catch (err) {
-            waitWarning =
-              err instanceof CommandTimeoutError
-                ? `Not finished booting after ${wait_ms}ms. Raise wait_ms, or check Xcode.`
-                : `Booted, but could not confirm it finished: ${
-                    err instanceof Error ? err.message : String(err)
-                  }`;
-          }
-        }
+        const waitWarning = already ? undefined : await waitForBoot(client, target.id, wait_ms);
         const now = Object.values(await client.simctl.listDevices())
           .flat()
           .find((sim) => sim.udid === target.id);
@@ -171,7 +182,11 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
           state: observed,
           ...(already ? { alreadyThere: true } : {}),
           ...(windowNote ? { note: windowNote } : {}),
-          ...(ready ? (windowWarning ? { warning: windowWarning } : {}) : { warning: waitWarning }),
+          ...(waitWarning
+            ? { warning: waitWarning }
+            : windowWarning
+              ? { warning: windowWarning }
+              : {}),
         };
       }),
   );
@@ -184,25 +199,32 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
         "Wipe a simulator back to a factory state: installed apps, their data, the keychain and " +
         "every granted permission. Irreversible, hence `confirm`; ios_simulator_uninstall is the " +
         "narrower way to a first launch of one app. A booted simulator is shut down first and " +
-        "booted again afterwards, because simctl refuses to erase a running one.",
+        "booted again afterwards, because simctl refuses to erase a running one, and the call " +
+        "waits for that boot to finish.",
       inputSchema: z.object({
         device: deviceArg,
         confirm: confirmArg,
+        wait_ms: waitArg,
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
-    async ({ device }) =>
+    async ({ device, wait_ms }) =>
       wrap(async () => {
         const target = await client.resolveTarget(device);
         const wasBooted = target.state === "Booted";
         if (wasBooted) await client.shutdown(target.id);
         await client.erase(target.id);
-        if (wasBooted) await client.boot(target.id);
+        let waitWarning: string | undefined;
+        if (wasBooted) {
+          await client.boot(target.id);
+          waitWarning = await waitForBoot(client, target.id, wait_ms);
+        }
         return {
           udid: target.id,
           name: target.name,
           erased: true,
           rebooted: wasBooted,
+          ...(waitWarning ? { warning: waitWarning } : {}),
         };
       }),
   );

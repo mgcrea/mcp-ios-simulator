@@ -80,16 +80,12 @@ export type RawSimApp = {
 };
 
 /**
- * The two exit codes simctl actually uses, and what they mean.
- *
- * `148` is a device it could not even parse as an identifier. `149` is
- * everything else, wrapped in an envelope whose first line is machine-readable
- * and whose second line is the only part worth showing a person.
- */
-const INVALID_DEVICE = 148;
-
-/**
  * Pull the human sentence out of a CoreSimulator error envelope.
+ *
+ * simctl exits 148 for a device it could not even parse as an identifier, and
+ * 149 for everything else, wrapped in an envelope whose first line is
+ * machine-readable and whose second line is the only part worth showing a
+ * person:
  *
  *   An error was encountered processing the command (domain=…, code=405):
  *   Unable to lookup in current state: Shutdown
@@ -540,5 +536,3 @@ export class Simctl {
     }
   }
 }
-
-export { INVALID_DEVICE };

@@ -109,15 +109,13 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
           if (target.state === "Shutdown") {
             return { udid: target.id, name: target.name, state: "Shutdown", alreadyThere: true };
           }
-          await client.simctl.shutdown(target.id);
-          client.forgetSimulators();
+          await client.shutdown(target.id);
           return { udid: target.id, name: target.name, state: "Shutdown" };
         }
 
         const already = target.state === "Booted";
         if (!already) {
-          await client.simctl.boot(target.id);
-          client.forgetSimulators();
+          await client.boot(target.id);
         }
         // A window that will not open is a warning, not a failed boot: the boot
         // has already been accepted, and reporting an error over a simulator
@@ -197,10 +195,9 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
       wrap(async () => {
         const target = await client.resolveTarget(device);
         const wasBooted = target.state === "Booted";
-        if (wasBooted) await client.simctl.shutdown(target.id);
-        await client.simctl.erase(target.id);
-        if (wasBooted) await client.simctl.boot(target.id);
-        client.forgetSimulators();
+        if (wasBooted) await client.shutdown(target.id);
+        await client.erase(target.id);
+        if (wasBooted) await client.boot(target.id);
         return {
           udid: target.id,
           name: target.name,

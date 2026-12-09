@@ -123,6 +123,30 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
   }
 
   /**
+   * The state changes a tool makes. Each drops the cached list once simctl
+   * returns, failed or not, so no caller has to remember to.
+   */
+  async boot(udid: string): Promise<void> {
+    await this.changingState(() => this.simctl.boot(udid));
+  }
+
+  async shutdown(udid: string): Promise<void> {
+    await this.changingState(() => this.simctl.shutdown(udid));
+  }
+
+  async erase(udid: string): Promise<void> {
+    await this.changingState(() => this.simctl.erase(udid));
+  }
+
+  private async changingState(change: () => Promise<void>): Promise<void> {
+    try {
+      await change();
+    } finally {
+      this.forgetSimulators();
+    }
+  }
+
+  /**
    * Resolve a hint to exactly one simulator, or refuse.
    *
    * The device server's rule — never guess between two — transfers, but

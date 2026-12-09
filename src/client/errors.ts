@@ -116,7 +116,7 @@ export class SimulatorNotBootedError extends IosError {
   constructor(name: string, udid: string) {
     super(`${name} is shut down.`, {
       remedy:
-        `Boot it with ios_simulator_power {"simulator":"${udid}","state":"booted"} — this server ` +
+        `Boot it with ios_simulator_power {"device":"${udid}","state":"booted"} — this server ` +
         "never boots a simulator implicitly, because a cold boot takes tens of seconds and puts a " +
         "window on the user's screen.",
     });

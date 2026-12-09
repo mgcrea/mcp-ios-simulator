@@ -203,7 +203,7 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
     }
     throw new SimulatorNotFoundError(
       `${booted.length} simulators are booted, so there is no obvious default.`,
-      `Pass \`simulator\` (or set IOS_SIMULATOR_ID) to one of: ${booted
+      `Pass \`device\` (or set IOS_SIMULATOR_ID) to one of: ${booted
         .map((sim) => `${sim.name} = ${sim.id}`)
         .join(", ")}.`,
     );

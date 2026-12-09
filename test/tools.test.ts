@@ -176,6 +176,19 @@ describe("resolving which simulator", () => {
     expect(String(result.remedy)).toContain("ios_simulator_power");
   });
 
+  it("gives a power call that boots that simulator when made exactly as written", async () => {
+    const log: ExecCall[] = [];
+    const harness = await connect({}, { exec: execMock({ log }) });
+    const refused = await harness.call("ios_simulator_list_apps", { device: "appshot-iphone" });
+    const suggested = /ios_simulator_power (\{[^}]*\})/.exec(String(refused.remedy))?.[1];
+    expect(suggested).toBeDefined();
+    const args = JSON.parse(suggested as string) as Record<string, unknown>;
+    // Another simulator is booted, so a dropped target would silently resolve to it.
+    await harness.call("ios_simulator_power", { ...args, open_window: false, wait_ms: 0 });
+    const boot = log.find((call) => call.args[1] === "boot");
+    expect(boot?.args).toEqual(["simctl", "boot", "C0386ADB-0B1D-4FD1-AF22-D2AB6A142901"]);
+  });
+
   it("says what exists when the name matches nothing", async () => {
     const result = await (await connect()).call("ios_simulator_screenshot", { device: "Pixel 9" });
     expect(result.isToolError).toBe(true);
@@ -1207,6 +1220,16 @@ describe("several simulators at once", () => {
           .join(""),
       },
     });
+
+  it("names the argument that picks one when two are booted and none was named", async () => {
+    const result = await (
+      await connect({}, { exec: machine([]) })
+    ).call("ios_simulator_screenshot", {});
+    expect(result.isToolError).toBe(true);
+    expect(String(result.error)).toContain("2 simulators are booted");
+    // The schema field is `device` in every tool; a `simulator` key is dropped.
+    expect(String(result.remedy)).toContain("Pass `device`");
+  });
 
   it("sends each simulator's UI calls to its own runner", async () => {
     const ports: string[] = [];

@@ -208,6 +208,11 @@ export const execMock = (opts: ExecMockOptions = {}): ExecImpl => {
   };
 };
 
+/** A WebDriverAgent that is simply not running. */
+export const refusing = async (): Promise<Response> => {
+  throw new TypeError("fetch failed");
+};
+
 /** Records what would have been spawned, and starts nothing. */
 export const spawnMock =
   (log: { command: string; args: string[]; env: Record<string, string> }[] = []): SpawnRunner =>

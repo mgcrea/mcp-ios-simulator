@@ -118,13 +118,25 @@ export const summarizeApps = (
     .filter((app) => app.bundleId !== "")
     .toSorted((a, b) => a.bundleId.localeCompare(b.bundleId));
 
+/** What a row says beyond simctl's own record of the simulator. */
+export type RowNotes = {
+  /** "unknown" when the overrides are there but unreadable; absent when stock. */
+  slim?: true | "unknown" | undefined;
+  preferred?: boolean | undefined;
+};
+
 /** The public shape of one row of `ios_simulator_list`. */
-export const toListRow = (sim: SimulatorSummary): Record<string, unknown> => ({
+export const toListRow = (
+  sim: SimulatorSummary,
+  notes: RowNotes = {},
+): Record<string, unknown> => ({
   udid: sim.id,
   name: sim.name,
   state: sim.state,
   runtime: sim.runtime,
   ...(sim.deviceType ? { deviceType: sim.deviceType } : {}),
+  ...(notes.preferred ? { preferred: true } : {}),
+  ...(notes.slim ? { slim: notes.slim } : {}),
   ...(sim.available ? {} : { available: false }),
   ...(sim.unavailableReason ? { unavailableReason: sim.unavailableReason } : {}),
 });

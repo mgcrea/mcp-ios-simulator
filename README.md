@@ -93,6 +93,7 @@ failure.
 | Variable                          | Default                            | What it does                                                                  |
 | --------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------- |
 | `IOS_SIMULATOR_ID`                | the only booted simulator          | UDID, name, or `booted`. Two booted and no value is an error that names them. |
+| `IOS_SIMULATOR_PREFERRED`         | none                               | UDID or name to suggest booting first. Never becomes the target by itself.    |
 | `IOS_SIMULATOR_ALLOW_WRITES`      | **on**                             | `0` drops the seventeen driving tools from `tools/list`.                      |
 | `IOS_SIMULATOR_LAUNCH_ARGS`       | none                               | Launch arguments applied when `launch` passes none of its own.                |
 | `IOS_SIMULATOR_WDA_PORT`          | `8100`                             | Where `restart_wda` starts looking for a free port; the fallback runner port. |
@@ -105,7 +106,9 @@ failure.
 | `IOS_SIMULATOR_DEBUG`             | off                                | Log every `simctl` and WebDriverAgent call to stderr.                         |
 
 The same keys in camelCase can go in `~/.config/ios-simulator-mcp/config.json`
-(`IOS_SIMULATOR_CONFIG` to move it). The environment wins **per field**, so a
+(`IOS_SIMULATOR_CONFIG` to move it): `allowWrites`, `launchArgs` and so on, with
+`IOS_SIMULATOR_ID` as `simulatorId`, `IOS_SIMULATOR_PREFERRED` as
+`preferredSimulator` and `IOS_SIMULATOR_TIMEOUT_MS` as `execTimeoutMs`. The environment wins **per field**, so a
 one-off `IOS_SIMULATOR_ALLOW_WRITES=0` beats a file that says `true`. Unknown keys
 in the file are an error rather than silently ignored — a typo that looks like
 "that setting had no effect" is the worst way to learn where your configuration
@@ -136,6 +139,10 @@ scripts/wda.sh setup   # ~2 minutes
 scripts/wda.sh run     # leave this running
 scripts/wda.sh status  # is it answering?
 ```
+
+The build stays in `~/.cache/mcp-ios-simulator`, so it outlives an upgrade of
+this server. `diagnostics` says when it is older than the version `wda.sh` pins;
+run `setup` again then.
 
 Several simulators can be driven at once, each with its own runner. The server
 finds a simulator's runner by its port's owner, so no port needs configuring:
@@ -285,7 +292,8 @@ Xcode 27.0 (27A266a) with an iOS 27.0 runtime.
   an `.ipa` or a device build fails with "No such file or directory", which reads
   like a path typo.
 - **`simctl boot` gives you no window.** It runs headless, which is what an agent
-  wants and confusing the first time; `power` opens a window by default.
+  wants; `power` does the same unless you pass `open_window: true`. (Until 0.7.0
+  it opened a window by default.)
 - **Xcode 27 ships no Simulator.app.** The simulator's window belongs to
   DeviceHub (`com.apple.dt.Devices`), and `open -a Simulator` fails. `power`
   tries Simulator.app first and falls back to opening DeviceHub by bundle id; a
@@ -301,9 +309,16 @@ Xcode 27.0 (27A266a) with an iOS 27.0 runtime.
 - **Quitting DeviceHub shuts every booted simulator down.** Unlike
   Simulator.app, whose window could close with the device left running, a
   plain Quit takes the simulators with it; DeviceHub's separate "Quit and Keep
-  Simulators Running" does not. Since `power` opens DeviceHub by default, a
-  device that vanishes mid-session usually means someone quit that window.
-  Pass `open_window: false` to boot headless when nobody needs to watch.
+  Simulators Running" does not. A device that vanishes mid-session usually means
+  someone quit that window, which is why `power` leaves it closed.
+- **A slim simulator fails in ways that look like bugs.** Tools such as
+  [simslim](https://github.com/mobai-app/simslim) switch off background services
+  to save memory. `list` and `diagnostics` mark such a simulator `slim: true`.
+  With the photo library off, `simctl addmedia` answers `PHPhotosErrorDomain
+  3301`; `add_media` says so and names `simslim enable <udid> photos`.
+- **`simctl clone` does not copy the slimming.** The overrides live on the host,
+  outside the device's data, so the clone is stock; `simslim clone` carries them
+  over. `erase` leaves them in place.
 - **Xcode 27 moved the screen geometry out of `profile.plist`.** No device
   type's profile carries `mainScreen*` any more, old types included; the same
   numbers are under `capabilities.ScreenDimensionsCapability` in

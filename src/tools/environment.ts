@@ -1,8 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
-import { IosError } from "#/client/errors";
+import { CommandError, IosError, PhotosServiceDisabledError } from "#/client/errors";
 import type { SimulatorClient } from "#/client/simulator";
+import { PHOTOS_SERVICE } from "#/client/slim";
 import { bundleIdArg, deviceArg, wrap } from "#/tools/util";
 
 /** simctl's own list, verbatim — a value it does not accept is not worth guessing at. */
@@ -24,6 +25,11 @@ const PRIVACY_SERVICES = [
 
 /** APNs refuses anything larger, and it is worth saying so before the round trip. */
 const MAX_PUSH_BYTES = 4096;
+
+/** What `simctl addmedia` fails with when nothing answers for the photo library. */
+const isPhotosUnavailable = (err: unknown): boolean =>
+  err instanceof CommandError &&
+  /PHPhotosErrorDomain\D*3301/.test(`${err.message} ${String(err.details ?? "")}`);
 
 export const registerEnvironmentTools = (server: McpServer, client: SimulatorClient): void => {
   server.registerTool(
@@ -249,7 +255,17 @@ export const registerEnvironmentTools = (server: McpServer, client: SimulatorCli
           }
         }
         const target = client.requireBooted(await client.resolveTarget(device));
-        await client.simctl.addMedia(target.id, paths);
+        try {
+          await client.simctl.addMedia(target.id, paths);
+        } catch (err) {
+          // Only the failure the missing service causes: a bad path or a missing
+          // file on a slim simulator has its own remedy, and this one hides it.
+          if (isPhotosUnavailable(err)) {
+            const disabled = await client.disabledServices(target);
+            if (disabled?.has(PHOTOS_SERVICE)) throw new PhotosServiceDisabledError(target, err);
+          }
+          throw err;
+        }
         return { added: paths, udid: target.id };
       }),
   );

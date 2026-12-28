@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -35,8 +35,31 @@ export const ABSENT_CONFIG = "/nonexistent/ios-simulator-mcp.json";
  */
 export const ABSENT_REPORTS = "/nonexistent/DiagnosticReports";
 
+/** And for service overrides, or a developer's own slim simulators would show up. */
+export const ABSENT_OVERRIDES = "/nonexistent/overrides";
+
 /** A scratch directory per call, so no test reads another's launch logs. */
 export const scratchDir = (): string => mkdtempSync(join(tmpdir(), "mcp-ios-simulator-test-"));
+
+/**
+ * An overrides directory holding one simulator's `disabled.plist`. Written as
+ * JSON, which is what the faked plutil answers with.
+ */
+export const overridesFor = (udid: string, services: Record<string, boolean>): string => {
+  const dir = scratchDir();
+  setOverrides(dir, udid, services);
+  return dir;
+};
+
+export const setOverrides = (
+  dir: string,
+  udid: string,
+  services: Record<string, boolean>,
+): void => {
+  const device = join(dir, `com.apple.CoreSimulator.SimDevice.${udid}`);
+  mkdirSync(device, { recursive: true });
+  writeFileSync(join(device, "disabled.plist"), JSON.stringify(services));
+};
 
 export const BOOTED_UDID = "C4AB4BE0-C0BC-436C-8C03-8F87330DFFA5";
 
@@ -158,6 +181,10 @@ export const execMock = (opts: ExecMockOptions = {}): ExecImpl => {
 
     if (path.endsWith("plutil")) {
       const file = args[args.length - 1] as string;
+      // Written by the tests as whatever plutil would print for them.
+      if (file.endsWith("disabled.plist") || args.includes("-extract")) {
+        return { stdout: readFileSync(file, "utf8"), stderr: "" };
+      }
       // Two different plist reads go through plutil: the app list this server
       // just wrote out, and a device type's profile straight off disk.
       return { stdout: file.endsWith("profile.plist") ? PROFILE_JSON : LISTAPPS_JSON, stderr: "" };
@@ -228,6 +255,7 @@ export const connect = async (
     fetch?: FetchLike;
     spawnRunner?: SpawnRunner;
     processAlive?: ProcessAlive;
+    overridesDir?: string;
   } = {},
 ) => {
   const config: Config = loadConfig(
@@ -247,6 +275,7 @@ export const connect = async (
     spawnRunner: opts.spawnRunner ?? spawnMock(),
     // Never a real kill(2): pid 4242 may well be something on this machine.
     processAlive: opts.processAlive ?? (() => true),
+    overridesDir: opts.overridesDir ?? ABSENT_OVERRIDES,
   });
 
   // Both halves of a linked pair must come from the *same* package: v2 exports

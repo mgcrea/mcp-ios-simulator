@@ -1,10 +1,11 @@
-import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { ExecImpl } from "@mgcrea/mcp-ios-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { EMBEDDED_LIB_PLIST, isOlder, pinnedRunnerVersion } from "#/client/runner-build";
 import {
   BOOTED_UDID,
   connect,
@@ -86,6 +87,120 @@ describe("the runner", () => {
     ).call("ios_simulator_restart_wda");
     expect(spawned[0]?.env["NODE"]).toBe(process.execPath);
     expect(spawned[0]?.env["PATH"]?.split(":")[0]).toBe(dirname(process.execPath));
+  });
+});
+
+/** A checkout whose built product carries this version. */
+const builtAt = async (version: string): Promise<void> => {
+  const wdaDir = scratchDir();
+  const products = join(wdaDir, ".build", "Build", "Products");
+  const plist = join(products, EMBEDDED_LIB_PLIST);
+  await mkdir(dirname(plist), { recursive: true });
+  await writeFile(plist, `${version}\n`);
+  await writeFile(join(products, "WebDriverAgentRunner_iphonesimulator27.0.xctestrun"), "");
+  vi.stubEnv("WDA_DIR", wdaDir);
+};
+const runningAt = (version: string) => async (): Promise<Response> =>
+  new Response(JSON.stringify({ value: { ready: true, build: { version } }, sessionId: null }), {
+    headers: { "content-type": "application/json" },
+  });
+
+describe("the runner's version", () => {
+  beforeEach(() => {
+    vi.stubEnv("WDA_REF", "v16.15.3");
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("reads the pin out of wda.sh, so it lives in one place", async () => {
+    vi.stubEnv("WDA_REF", "");
+    const script = readFileSync(join(import.meta.dirname, "..", "scripts", "wda.sh"), "utf8");
+    const pinned = await pinnedRunnerVersion();
+    expect(pinned).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(script).toContain(`:-v${pinned}}`);
+  });
+
+  it("compares versions by number, not as text", () => {
+    expect(isOlder("16.9.0", "16.15.3")).toBe(true);
+    expect(isOlder("16.15.3", "16.15.3")).toBe(false);
+    expect(isOlder("17.0.0", "16.15.3")).toBe(false);
+    expect(isOlder("16.15", "16.15.3")).toBe(true);
+  });
+
+  it("asks for a rebuild when the running runner and the build are both old", async () => {
+    await builtAt("16.12.3");
+    const report = await (
+      await connect({}, { fetch: runningAt("16.12.3") })
+    ).call("ios_simulator_diagnostics");
+    expect(report.wda).toMatchObject({ reachable: true, expectedVersion: "16.15.3" });
+    expect(String(report.nextSteps)).toContain("wda.sh setup");
+    // It still drives the UI, so it is advice rather than a fault.
+    expect(report.ok).toBe(true);
+  });
+
+  it("asks only for a restart when the new version is already built", async () => {
+    await builtAt("16.15.3");
+    const report = await (
+      await connect({}, { fetch: runningAt("16.12.3") })
+    ).call("ios_simulator_diagnostics");
+    const step = (report.nextSteps as string[]).find((s) => s.includes("16.12.3"));
+    expect(step).toContain("ios_simulator_restart_wda");
+    expect(step).not.toContain("wda.sh setup");
+  });
+
+  it("reports an old build while no runner is up, and on starting it", async () => {
+    await builtAt("16.12.3");
+    const report = await (await connect({}, { fetch: refusing })).call("ios_simulator_diagnostics");
+    expect(report.wda).toMatchObject({ reachable: false, expectedVersion: "16.15.3" });
+    const started = await (await connect()).call("ios_simulator_restart_wda");
+    expect(started.started).toBe(true);
+    expect(String(started.warning)).toContain("16.12.3");
+  });
+
+  it("asks for a restart by script, without a rebuild, when writes are off", async () => {
+    await builtAt("16.15.3");
+    const report = await (
+      await connect({ IOS_SIMULATOR_ALLOW_WRITES: "0" }, { fetch: runningAt("16.12.3") })
+    ).call("ios_simulator_diagnostics");
+    const step = (report.nextSteps as string[]).find((s) => s.includes("16.12.3"));
+    expect(step).toContain("wda.sh run");
+    expect(step).not.toContain("setup");
+    expect(step).not.toContain("ios_simulator_restart_wda");
+  });
+
+  it("asks for a rebuild when the new version is there but nothing can start it", async () => {
+    // A build that failed late: the framework is done, the xctestrun is not.
+    await builtAt("16.15.3");
+    const products = join(process.env["WDA_DIR"] as string, ".build", "Build", "Products");
+    await rm(join(products, "WebDriverAgentRunner_iphonesimulator27.0.xctestrun"));
+    const report = await (
+      await connect({}, { fetch: runningAt("16.12.3") })
+    ).call("ios_simulator_diagnostics");
+    expect(String(report.nextSteps)).toContain("wda.sh setup");
+  });
+
+  it("reports an old build behind a current runner, since the next start would use it", async () => {
+    await builtAt("16.12.3");
+    const report = await (
+      await connect({}, { fetch: runningAt("16.15.3") })
+    ).call("ios_simulator_diagnostics");
+    const step = (report.nextSteps as string[]).find((s) => s.includes("16.12.3"));
+    expect(step).toContain("The built WebDriverAgent");
+    expect(step).toContain("wda.sh setup");
+  });
+
+  it("says nothing about a current or a newer one", async () => {
+    for (const version of ["16.15.3", "16.20.0"]) {
+      await builtAt(version);
+      const report = await (
+        await connect({}, { fetch: runningAt(version) })
+      ).call("ios_simulator_diagnostics");
+      expect((report.wda as { expectedVersion?: string }).expectedVersion).toBeUndefined();
+      const started = await (await connect()).call("ios_simulator_restart_wda");
+      expect(started.started).toBe(true);
+      expect(started.warning).toBeUndefined();
+    }
   });
 });
 

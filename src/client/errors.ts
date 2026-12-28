@@ -36,6 +36,11 @@ export const START_RUNNER_SCRIPT_REMEDY =
   "open — the HTTP server is the XCTest process, so it stops when that command does. It needs no " +
   "Apple Developer team: a simulator build is not signed.";
 
+/** How to (re)build the runner, as the middle of a sentence. */
+export const BUILD_RUNNER_STEP =
+  "`scripts/wda.sh setup` (or `npx -p @mgcrea/mcp-ios-simulator ios-simulator-wda setup` from " +
+  "an npm install)";
+
 /** The same thing, done with this server's own tool. */
 export const START_RUNNER_TOOL_REMEDY =
   "Start it with ios_simulator_restart_wda, which spawns the runner detached so it outlives this " +
@@ -51,6 +56,12 @@ export const START_RUNNER_TOOL_REMEDY =
  */
 export const startRunnerRemedy = (allowWrites: boolean): string =>
   allowWrites ? START_RUNNER_TOOL_REMEDY : START_RUNNER_SCRIPT_REMEDY;
+
+/** How to boot one simulator, with the power tool or, when writes are off, without it. */
+export const bootStep = (udid: string, allowWrites: boolean): string =>
+  allowWrites
+    ? `ios_simulator_power {"device":"${udid}","state":"booted"}`
+    : `\`xcrun simctl boot ${udid}\` in a shell`;
 
 /** What to do when WebDriverAgent does not answer at all. */
 export const wdaUnavailableRemedy = (allowWrites: boolean): string =>
@@ -113,12 +124,12 @@ export class SimulatorNotFoundError extends IosError {
 export class SimulatorNotBootedError extends IosError {
   override readonly name = "SimulatorNotBootedError";
 
-  constructor(name: string, udid: string) {
+  constructor(name: string, udid: string, allowWrites: boolean) {
     super(`${name} is shut down.`, {
       remedy:
-        `Boot it with ios_simulator_power {"device":"${udid}","state":"booted"} — this server ` +
-        "never boots a simulator implicitly, because a cold boot takes tens of seconds and puts a " +
-        "window on the user's screen.",
+        `Boot it with ${bootStep(udid, allowWrites)} — this server ` +
+        "never boots a simulator implicitly, because a cold boot takes tens of seconds and " +
+        "gigabytes of memory.",
     });
   }
 }
@@ -139,6 +150,30 @@ export class RuntimeUnavailableError extends IosError {
         "The iOS runtime this simulator was created against is not installed. Install it in " +
         "Xcode > Settings > Components, or clear the orphans with `xcrun simctl delete unavailable`.",
     });
+  }
+}
+
+/**
+ * `addmedia` failed on a simulator whose photo library is switched off.
+ *
+ * What simctl reports is `PHPhotosErrorDomain 3301` over a launchd error, which
+ * reads like a bad image. Raised only after a failure: a simulator that starts
+ * its services on demand lists them as disabled and still takes the import.
+ */
+export class PhotosServiceDisabledError extends IosError {
+  override readonly name = "PhotosServiceDisabledError";
+
+  constructor(target: { name: string; id: string }, cause: unknown) {
+    super(
+      `${target.name} has its photo library switched off, so nothing can be added to it: it is a ` +
+        "slim simulator, with background services disabled to save memory.",
+      {
+        remedy:
+          `Run \`simslim enable ${target.id} photos\` in a shell and try again; it needs no reboot. ` +
+          "Or name a stock simulator.",
+        details: cause instanceof Error ? cause.message : String(cause),
+      },
+    );
   }
 }
 

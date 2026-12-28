@@ -21,6 +21,8 @@ export type CreateServerOptions = {
   spawnRunner?: SpawnRunner;
   /** Override the launched-app liveness probe (tests): no real pid is signalled. */
   processAlive?: ProcessAlive;
+  /** Override where simulators' service overrides are read (tests). */
+  overridesDir?: string;
   logger?: Logger;
 };
 
@@ -51,6 +53,8 @@ export const createServer = (opts: CreateServerOptions): CreatedServer => {
     allowWrites: config.allowWrites,
     ...(config.wdaUrl ? { wdaUrl: config.wdaUrl } : {}),
     ...(config.simulatorId ? { defaultSimulatorId: config.simulatorId } : {}),
+    ...(config.preferredSimulator ? { preferredSimulator: config.preferredSimulator } : {}),
+    ...(opts.overridesDir ? { overridesDir: opts.overridesDir } : {}),
     ...(opts.exec ? { exec: opts.exec } : {}),
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
     ...(opts.processAlive ? { processAlive: opts.processAlive } : {}),

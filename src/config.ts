@@ -23,6 +23,13 @@ const ConfigSchema = z
      * than the coin flip simctl's own `booted` performs.
      */
     simulatorId: z.string().min(1).optional(),
+    /**
+     * UDID or name of the simulator to boot first when none is running, such as
+     * a slimmed one kept for agents. Only a suggestion in the "nothing is
+     * booted" answer: unlike `simulatorId` it never becomes the target of a
+     * call that names none.
+     */
+    preferredSimulator: z.string().min(1).optional(),
     wdaUrl: z.url().optional(),
     /**
      * Must match the runner's `USE_PORT`. One port per simulator: they all bind
@@ -149,6 +156,7 @@ export const loadConfig = (
 
   const config: Config = ConfigSchema.parse({
     simulatorId: pick(trimmed(env.IOS_SIMULATOR_ID), "simulatorId"),
+    preferredSimulator: pick(trimmed(env.IOS_SIMULATOR_PREFERRED), "preferredSimulator"),
     wdaUrl: pick(trimmed(env.IOS_SIMULATOR_WDA_URL), "wdaUrl"),
     wdaPort: pick(parseIntEnv("IOS_SIMULATOR_WDA_PORT"), "wdaPort"),
     wdaTimeoutMs: pick(parseIntEnv("IOS_SIMULATOR_WDA_TIMEOUT_MS"), "wdaTimeoutMs"),

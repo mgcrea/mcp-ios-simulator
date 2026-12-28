@@ -95,7 +95,9 @@ cmd_setup() {
 cmd_run() {
   local sim udid name xctestrun patched
   sim="$(sim_json)"; udid="$(field "$sim" udid)"; name="$(field "$sim" name)"
-  xctestrun="$(ls "$DERIVED"/Build/Products/WebDriverAgentRunner_iphonesimulator*.xctestrun 2>/dev/null | head -1 || true)"
+  # Newest first: the name carries the SDK and architecture, so a rebuild under a
+  # new Xcode leaves the old file beside it, where it sorts first by name.
+  xctestrun="$(ls -t "$DERIVED"/Build/Products/WebDriverAgentRunner_iphonesimulator*.xctestrun 2>/dev/null | head -1 || true)"
   [ -n "$xctestrun" ] || die "no build found in $DERIVED — run \`scripts/wda.sh setup\` first"
 
   # Pin the port, always. Left unset, WebDriverAgent scans 8100-8199 and binds

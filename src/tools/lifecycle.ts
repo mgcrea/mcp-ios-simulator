@@ -2,7 +2,6 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
 import { CommandTimeoutError } from "#/client/errors";
-import { toListRow } from "#/client/shape";
 import type { SimulatorClient } from "#/client/simulator";
 import { confirmArg, deviceArg, wrap } from "#/tools/util";
 
@@ -17,7 +16,9 @@ export const registerListTool = (server: McpServer, client: SimulatorClient): vo
         "are orphans whose runtime is no longer installed, which cannot be booted, driven or " +
         "screenshotted at all. The result still says how many were left out and how to delete " +
         "them, and `include_unavailable` brings them back with `available: false` and the reason, " +
-        'so "why can\'t I use that one" is still answerable here.',
+        'so "why can\'t I use that one" is still answerable here. `slim: true` marks one with ' +
+        "background services switched off to save memory: apps run in it, but the features behind " +
+        "those services do not. `preferred: true` marks the one to boot first.",
       inputSchema: z.object({
         booted_only: z
           .boolean()
@@ -49,7 +50,7 @@ export const registerListTool = (server: McpServer, client: SimulatorClient): vo
         );
         const unavailable = all.filter((sim) => !sim.available).length;
         return {
-          simulators: matched.map(toListRow),
+          simulators: (await client.rows(matched, client.preferredSimulator(all))).rows,
           booted: all.filter((sim) => sim.state === "Booted").length,
           total: all.length,
           ...(unavailable > 0
@@ -110,9 +111,10 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
       title: "iOS Simulator: Power",
       description:
         "Boot or shut down a simulator. Booting is the one thing this server will not do for you " +
-        "implicitly — a cold boot takes tens of seconds and puts a window on the user's screen, " +
-        "and it changes which simulator an unqualified call resolves to afterwards. Both " +
-        "directions are idempotent: booting a booted simulator succeeds.",
+        "implicitly — a cold boot takes tens of seconds and gigabytes of memory, and it changes " +
+        "which simulator an unqualified call resolves to afterwards. Boots without a window unless " +
+        "`open_window` is set; every other tool works the same either way. Both directions are " +
+        "idempotent: booting a booted simulator succeeds.",
       inputSchema: z.object({
         device: deviceArg,
         state: z
@@ -120,11 +122,11 @@ export const registerLifecycleTools = (server: McpServer, client: SimulatorClien
           .describe("The state to put it in. `booted` also waits for it to actually get there."),
         open_window: z
           .boolean()
-          .default(true)
+          .default(false)
           .describe(
-            "Bring up a window on the device — Simulator.app, or DeviceHub on Xcode 27 — so the " +
-              "screen is visible. A `boot` on its own is headless, " +
-              "which is fine for an agent and confusing for a person watching.",
+            "Also bring up a window on the device — Simulator.app, or DeviceHub on Xcode 27. Only " +
+              "for when a person wants to watch: it takes over their screen, and quitting " +
+              "DeviceHub shuts every booted simulator down. Works on one already booted.",
           ),
         wait_ms: waitArg,
       }),

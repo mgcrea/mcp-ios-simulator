@@ -11,6 +11,7 @@ import {
 
 import { pngDimensions, readScreenProfile, toDisplayInfo } from "#/client/display";
 import {
+  bootStep,
   RunnerBelongsElsewhereError,
   RuntimeUnavailableError,
   SimulatorNotBootedError,
@@ -21,9 +22,11 @@ import {
   wdaUnavailableRemedy,
 } from "#/client/errors";
 import { exists, LaunchCaptures, type ProcessAlive } from "#/client/logs";
+import { builtRunnerVersion, pinnedRunnerVersion } from "#/client/runner-build";
 import { freePort, scanRunners, type RunnerListener } from "#/client/runners";
-import { summarizeDevices, type SimulatorSummary } from "#/client/shape";
+import { summarizeDevices, toListRow, type SimulatorSummary } from "#/client/shape";
 import { Simctl } from "#/client/simctl";
+import { DEFAULT_OVERRIDES_DIR, readDisabledServices } from "#/client/slim";
 
 /**
  * What to say when WebDriverAgent fails, on a simulator.
@@ -61,6 +64,10 @@ export type SimulatorClientOptions = {
   /** Only so the WebDriverAgent remedies can name a tool this server registers. */
   allowWrites?: boolean | undefined;
   defaultSimulatorId?: string | undefined;
+  /** Suggested first when nothing is booted. Never a target by itself. */
+  preferredSimulator?: string | undefined;
+  /** Where CoreSimulator keeps each simulator's service overrides (tests). */
+  overridesDir?: string | undefined;
   exec?: ExecImpl | undefined;
   fetch?: typeof fetch | undefined;
   /** Override the launched app's liveness probe (tests). */
@@ -81,6 +88,8 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
   /** `simctl list` is ~80ms and most tools want it twice; 2s collapses that. */
   private cache: { at: number; simulators: SimulatorSummary[] } | undefined;
   private runnerCache: { at: number; listeners: RunnerListener[] } | undefined;
+  /** Simulators seen slim since this server started; see `rows`. */
+  private readonly seenSlim = new Set<string>();
   private profiles = new Map<string, Awaited<ReturnType<typeof readScreenProfile>>>();
 
   constructor(opts: SimulatorClientOptions) {
@@ -99,6 +108,10 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
       ...(opts.exec ? { exec: opts.exec } : {}),
       ...(opts.logger ? { logger: opts.logger } : {}),
     });
+  }
+
+  private get allowWrites(): boolean {
+    return this.opts.allowWrites !== false;
   }
 
   async listSimulators(opts: { fresh?: boolean } = {}): Promise<SimulatorSummary[]> {
@@ -214,6 +227,14 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
     const booted = usable.filter((sim) => sim.state === "Booted");
     if (booted.length === 1) return this.assertAvailable(booted[0] as SimulatorSummary);
     if (booted.length === 0) {
+      const preferred = this.preferredSimulator(simulators);
+      if (preferred) {
+        throw new SimulatorNotFoundError(
+          "No simulator is booted.",
+          `Boot the preferred one, ${preferred.name}, with ` +
+            `${bootStep(preferred.id, this.allowWrites)}. ios_simulator_list shows the others.`,
+        );
+      }
       const candidates = usable
         .slice(0, 6)
         .map((sim) => `${sim.name} = ${sim.id}`)
@@ -222,7 +243,8 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
         "No simulator is booted.",
         usable.length === 0
           ? "No simulator on this machine has an installed runtime. Install one in Xcode > Settings > Components."
-          : `Boot one with ios_simulator_power, e.g. ${candidates}.`,
+          : `Boot one with ${this.allowWrites ? "ios_simulator_power" : "`xcrun simctl boot <udid>`"}, ` +
+              `e.g. ${candidates}.`,
       );
     }
     throw new SimulatorNotFoundError(
@@ -238,9 +260,81 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
     return sim;
   }
 
+  /** What IOS_SIMULATOR_PREFERRED says, whether or not it names a simulator. */
+  get preferredHint(): string | undefined {
+    return this.opts.preferredSimulator;
+  }
+
+  /**
+   * The simulator to suggest when none is booted, or undefined when none is
+   * configured or the setting does not name exactly one usable simulator.
+   *
+   * Only ever a suggestion. `defaultSimulatorId` answers an unqualified call
+   * even while another simulator is the one booted; this leaves that to the
+   * booted one, and only says which to boot first.
+   */
+  preferredSimulator(simulators: SimulatorSummary[]): SimulatorSummary | undefined {
+    const wanted = this.opts.preferredSimulator;
+    if (wanted === undefined) return undefined;
+    const usable = simulators.filter((sim) => sim.available);
+    const byUdid = usable.find((sim) => sim.id.toLowerCase() === wanted.toLowerCase());
+    if (byUdid) return byUdid;
+    const named = usable.filter((sim) => sim.name === wanted);
+    return named.length === 1 ? named[0] : undefined;
+  }
+
+  /** The services switched off in a simulator; undefined when that is unreadable. */
+  async disabledServices(sim: SimulatorSummary): Promise<ReadonlySet<string> | undefined> {
+    const disabled = await readDisabledServices(sim.id, {
+      dir: this.opts.overridesDir ?? DEFAULT_OVERRIDES_DIR,
+      plutilPath: this.plutilPath,
+      exec: this.exec,
+      timeoutMs: this.execTimeoutMs,
+    });
+    if (disabled && disabled.size > 0) this.seenSlim.add(sim.id);
+    return disabled;
+  }
+
+  /**
+   * Public rows for these simulators, with whether each is slim or preferred,
+   * and those that were slim earlier in this server's life and are stock now.
+   * Nothing on the Mac records that a simulator is *meant* to be slim, so a
+   * change this server did not witness cannot be reported.
+   */
+  async rows(
+    sims: SimulatorSummary[],
+    preferred: SimulatorSummary | undefined,
+  ): Promise<{ rows: Record<string, unknown>[]; lostSlimming: SimulatorSummary[] }> {
+    const disabled = await Promise.all(sims.map((sim) => this.disabledServices(sim)));
+    return {
+      rows: sims.map((sim, i) => {
+        const services = disabled[i];
+        return toListRow(sim, {
+          preferred: sim.id === preferred?.id,
+          slim: services === undefined ? "unknown" : services.size > 0 ? true : undefined,
+        });
+      }),
+      lostSlimming: sims.filter((sim, i) => this.seenSlim.has(sim.id) && disabled[i]?.size === 0),
+    };
+  }
+
+  /** The WebDriverAgent build on disk, and the version this server expects. */
+  async runnerBuild(): Promise<{ version: string | undefined; pinned: string | undefined }> {
+    const [version, pinned] = await Promise.all([
+      builtRunnerVersion({
+        plutilPath: this.plutilPath,
+        exec: this.exec,
+        timeoutMs: this.execTimeoutMs,
+      }),
+      pinnedRunnerVersion(),
+    ]);
+    return { version, pinned };
+  }
+
   /** Every tool that needs a running simulator calls this; the resolver does not. */
   requireBooted(sim: SimulatorSummary): SimulatorSummary {
-    if (sim.state !== "Booted") throw new SimulatorNotBootedError(sim.name, sim.id);
+    if (sim.state !== "Booted")
+      throw new SimulatorNotBootedError(sim.name, sim.id, this.allowWrites);
     return sim;
   }
 
@@ -390,7 +484,7 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
         owner: other?.name ?? owner,
         port: port as number,
         freePort: freePort(listeners, this.opts.wdaPort),
-        allowWrites: this.opts.allowWrites !== false,
+        allowWrites: this.allowWrites,
       });
     }
     return configured;
@@ -416,7 +510,7 @@ export class SimulatorClient implements ScreenHost<SimulatorSummary> {
     const client = new WdaClient({
       baseUrl,
       timeoutMs: this.opts.wdaTimeoutMs,
-      remedies: simulatorWdaRemedies(this.opts.allowWrites !== false),
+      remedies: simulatorWdaRemedies(this.allowWrites),
       ...(this.opts.fetch ? { fetch: this.opts.fetch } : {}),
       ...(this.opts.logger ? { logger: this.opts.logger } : {}),
     });

@@ -2,8 +2,14 @@ import type { DisplayInfo } from "@mgcrea/mcp-ios-core";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
-import { startRunnerRemedy } from "#/client/errors";
-import { toListRow, type SimulatorSummary } from "#/client/shape";
+import {
+  bootStep,
+  BUILD_RUNNER_STEP,
+  START_RUNNER_TOOL_REMEDY,
+  startRunnerRemedy,
+} from "#/client/errors";
+import { isOlder } from "#/client/runner-build";
+import type { SimulatorSummary } from "#/client/shape";
 import type { SimulatorClient } from "#/client/simulator";
 import type { ToolContext } from "#/tools/index";
 import { deviceArg, wrap } from "#/tools/util";
@@ -12,11 +18,11 @@ export type Diagnosis = {
   ok: boolean;
   writes: "enabled" | "disabled";
   /**
-   * The booted ones only, plus the target. A typical machine carries thirty-odd
-   * simulators and listing them all here spent more of the context window than
-   * the whole rest of the report — and none of them is what a diagnosis is
-   * about. `counts` carries the shape of the rest; ios_simulator_list is there
-   * for the full picture.
+   * The booted ones only, plus the target and the preferred one. A typical
+   * machine carries thirty-odd simulators and listing them all here spent more
+   * of the context window than the whole rest of the report — and none of them
+   * is what a diagnosis is about. `counts` carries the shape of the rest;
+   * ios_simulator_list is there for the full picture.
    */
   simulators: Record<string, unknown>[];
   counts: { total: number; booted: number; unavailable: number };
@@ -32,6 +38,8 @@ export type Diagnosis = {
     runners?: { udid: string; name: string; port: number }[];
     state?: unknown;
     error?: string;
+    /** The version this server ships against, when the runner is older than it. */
+    expectedVersion?: string;
   };
   /**
    * Environment variables set but unreadable, whose setting therefore had no
@@ -94,17 +102,25 @@ export const diagnose = async (
     unavailable: unavailable.length,
   };
 
+  const preferred = client.preferredSimulator(simulators);
+  if (client.preferredHint !== undefined && !preferred && simulators.length > 0) {
+    nextSteps.push(
+      `IOS_SIMULATOR_PREFERRED is "${client.preferredHint}", which does not name exactly one usable ` +
+        "simulator, so it is ignored. Set it to a UDID from ios_simulator_list.",
+    );
+  }
+
   if (simulators.length === 0) {
     problems.push("simctl knows about no simulators at all.");
     nextSteps.push("Install a runtime: Xcode > Settings > Components.");
   } else if (booted.length === 0) {
     problems.push("No simulator is booted.");
-    nextSteps.push(
-      'Boot one with ios_simulator_power {"state":"booted"} — this server never boots implicitly.',
-    );
   }
   const nothingBooted = simulators.length > 0 && booted.length === 0;
 
+  // `booted` names no simulator in particular, so it counts as nothing named.
+  const wanted = deviceHint ?? client.defaultSimulatorId;
+  const named = wanted !== undefined && wanted !== "booted";
   let target: SimulatorSummary | undefined;
   try {
     target = await client.resolveTarget(deviceHint);
@@ -112,8 +128,22 @@ export const diagnose = async (
     // With nothing booted and nothing named, the resolver's "no booted
     // simulator" only repeats the line above. A named one that does not
     // resolve is a different problem, and booting it would fail.
-    if (booted.length > 0 || (deviceHint ?? client.defaultSimulatorId) !== undefined) {
+    if (booted.length > 0 || named) {
       refused(err);
+    }
+  }
+
+  if (nothingBooted) {
+    // The target first: a call or IOS_SIMULATOR_ID that names one is what every
+    // later step resolves to, whichever simulator is preferred. A name that does
+    // not resolve has said so above, and booting another would not help it.
+    const first = target ?? (named ? undefined : preferred);
+    if (first || !named) {
+      nextSteps.push(
+        `Boot ${first ? `${first.name}${first === target ? "" : ", the preferred one,"}` : "one"} ` +
+          `with ${bootStep(first?.id ?? "<udid>", ctx.allowWrites)} — this server never boots ` +
+          "implicitly.",
+      );
     }
   }
 
@@ -179,6 +209,46 @@ export const diagnose = async (
     }
   }
 
+  // An old runner mostly works, so this is advice and not a problem. The build is
+  // compared as well as the running one: it is what the next start would use.
+  const { version: builtVersion, pinned } = await client.runnerBuild();
+  const running = runningVersion(wda.state);
+  if (pinned) {
+    const runningOld = running !== undefined && isOlder(running, pinned);
+    const builtOld = builtVersion !== undefined && isOlder(builtVersion, pinned);
+    if (runningOld || builtOld) {
+      wda.expectedVersion = pinned;
+      nextSteps.push(
+        `The ${runningOld ? "running" : "built"} WebDriverAgent is ` +
+          `${runningOld ? running : builtVersion} and this server expects ${pinned}. ` +
+          (builtOld || builtVersion === undefined
+            ? `Rebuild it with ${BUILD_RUNNER_STEP}, then start it again.`
+            : "The new version is already built, so it only has to be started again. " +
+              (ctx.allowWrites
+                ? START_RUNNER_TOOL_REMEDY
+                : "Stop it, then run `scripts/wda.sh run` (or `npx -p @mgcrea/mcp-ios-simulator " +
+                  "ios-simulator-wda run`) and leave it open.")),
+      );
+    }
+  }
+
+  const shown = [
+    ...booted,
+    ...[target, preferred].filter(
+      (sim, i, extras): sim is SimulatorSummary =>
+        sim !== undefined &&
+        sim.state !== "Booted" &&
+        extras.findIndex((other) => other?.id === sim.id) === i,
+    ),
+  ];
+  const { rows, lostSlimming } = await client.rows(shown, preferred);
+  for (const sim of lostSlimming) {
+    nextSteps.push(
+      `${sim.name} was slim earlier and is stock now, so it will use far more memory. Unless that ` +
+        `was deliberate, run \`simslim on ${sim.id}\` with its profile; it reboots the simulator.`,
+    );
+  }
+
   if (unavailable.length > 0) {
     nextSteps.push(
       `${unavailable.length} simulators have no installed runtime and cannot be used at all. ` +
@@ -189,9 +259,7 @@ export const diagnose = async (
   return {
     ok: problems.length === 0,
     writes,
-    simulators: [...booted, ...(target && target.state !== "Booted" ? [target] : [])].map(
-      toListRow,
-    ),
+    simulators: rows,
     counts,
     ...(target
       ? {
@@ -209,6 +277,12 @@ export const diagnose = async (
     problems,
     nextSteps,
   };
+};
+
+/** `build.version` in a `/status` answer, whose shape this server does not own. */
+const runningVersion = (state: unknown): string | undefined => {
+  const version = (state as { build?: { version?: unknown } } | undefined)?.build?.version;
+  return typeof version === "string" && /^\d+(\.\d+)*$/.test(version) ? version : undefined;
 };
 
 const portOf = (url: string): number | undefined => {

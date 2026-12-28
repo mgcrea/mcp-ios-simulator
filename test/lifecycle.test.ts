@@ -102,6 +102,17 @@ describe("lifecycle", () => {
     expect(String(result.warning)).toContain("Not finished booting after 1500ms");
   });
 
+  it("boots without a window unless asked for one", async () => {
+    const log: ExecCall[] = [];
+    const shutDown = DEVICES_JSON.replace('"Booted"', '"Shutdown"');
+    const result = await (
+      await connect({}, { exec: execMock({ log, overrides: { "list devices": shutDown } }) })
+    ).call("ios_simulator_power", { device: BOOTED_UDID, state: "booted" });
+    expect(result.isToolError).toBe(false);
+    expect(log.some((call) => call.args[1] === "boot")).toBe(true);
+    expect(log.some((call) => call.path.endsWith("open"))).toBe(false);
+  });
+
   it("opens DeviceHub when there is no Simulator.app, as on Xcode 27", async () => {
     const log: ExecCall[] = [];
     const result = await (
@@ -119,7 +130,12 @@ describe("lifecycle", () => {
           }),
         },
       )
-    ).call("ios_simulator_power", { device: BOOTED_UDID, state: "booted", wait_ms: 0 });
+    ).call("ios_simulator_power", {
+      device: BOOTED_UDID,
+      state: "booted",
+      open_window: true,
+      wait_ms: 0,
+    });
     expect(result.isToolError).toBe(false);
     expect(result.warning).toBeUndefined();
     expect(log.some((call) => call.args.join(" ") === "-b com.apple.dt.Devices")).toBe(true);
@@ -145,7 +161,12 @@ describe("lifecycle", () => {
           }),
         },
       )
-    ).call("ios_simulator_power", { device: BOOTED_UDID, state: "booted", wait_ms: 0 });
+    ).call("ios_simulator_power", {
+      device: BOOTED_UDID,
+      state: "booted",
+      open_window: true,
+      wait_ms: 0,
+    });
     expect(result.isToolError).toBe(false);
     expect(result.state).toBe("Booted");
     expect(String(result.warning)).toContain("no window could be opened");

@@ -1,14 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
-import { mkdir, open, readdir } from "node:fs/promises";
-import { homedir } from "node:os";
+import { mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
-import { IosError, START_RUNNER_SCRIPT_REMEDY } from "#/client/errors";
+import { BUILD_RUNNER_STEP, IosError, START_RUNNER_SCRIPT_REMEDY } from "#/client/errors";
+import { isOlder, runnerBuilt, scriptPath } from "#/client/runner-build";
 import type { SimulatorClient } from "#/client/simulator";
 import { deviceArg, wrap } from "#/tools/util";
 
@@ -32,35 +30,6 @@ const defaultSpawnRunner: SpawnRunner = async (command, args, { env, logPath }) 
   child.unref();
   await log.close();
   return child.pid;
-};
-
-const scriptPath = (): string => {
-  // Beside the built module in dist/, or beside src/ in a checkout.
-  const here = dirname(fileURLToPath(import.meta.url));
-  for (const candidate of [
-    join(here, "..", "scripts", "wda.sh"),
-    join(here, "..", "..", "scripts", "wda.sh"),
-  ]) {
-    if (existsSync(candidate)) return candidate;
-  }
-  throw new IosError("Could not find `scripts/wda.sh` beside this module.");
-};
-
-/**
- * Whether `wda.sh run` has anything to run: the same directory and glob it
- * looks in. Without a build it exits with "no build found" into a log nobody
- * reads, while a detached spawn has already been reported as started.
- */
-const runnerBuilt = async (): Promise<{ built: boolean; products: string }> => {
-  const wdaDir =
-    process.env["WDA_DIR"] || join(homedir(), ".cache", "mcp-ios-simulator", "WebDriverAgent");
-  const products = join(wdaDir, ".build", "Build", "Products");
-  const entries = await readdir(products).catch(() => [] as string[]);
-  const built = entries.some(
-    (name) =>
-      name.startsWith("WebDriverAgentRunner_iphonesimulator") && name.endsWith(".xctestrun"),
-  );
-  return { built, products };
 };
 
 export const registerRunnerTools = (
@@ -109,12 +78,11 @@ export const registerRunnerTools = (
           throw new IosError(
             `No WebDriverAgent build in ${products}, so there is nothing to start.`,
             {
-              remedy:
-                "Build it once with `scripts/wda.sh setup` (or `npx -p @mgcrea/mcp-ios-simulator " +
-                "ios-simulator-wda setup` from an npm install), then call ios_simulator_restart_wda again.",
+              remedy: `Build it once with ${BUILD_RUNNER_STEP}, then call ios_simulator_restart_wda again.`,
             },
           );
         }
+        const { version, pinned } = await client.runnerBuild();
         const logPath = join(outputDir, "wda.log");
         const pid = await spawnRunner("/bin/bash", [scriptPath(), "run"], {
           // `node` cannot be assumed on PATH: a host that embeds its own
@@ -144,6 +112,13 @@ export const registerRunnerTools = (
           udid: target.id,
           logPath,
           note: "Give it ~15s, then check ios_simulator_diagnostics for `wda.reachable`.",
+          ...(version && pinned && isOlder(version, pinned)
+            ? {
+                warning:
+                  `The runner on disk is WebDriverAgent ${version} and this server expects ` +
+                  `${pinned}. Rebuild it with ${BUILD_RUNNER_STEP}, then call this again.`,
+              }
+            : {}),
         };
       }),
   );

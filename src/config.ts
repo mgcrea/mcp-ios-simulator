@@ -14,6 +14,14 @@ import { z } from "zod";
  *   * WebDriverAgent — an HTTP server inside the simulator, on the *host's*
  *     loopback since a simulator shares the host network stack. Only the
  *     accessibility tree and synthetic touches go through it.
+ *
+ * No simulator and no Xcode is deliberately NOT an error here. An MCP server that
+ * exits on startup shows up in the client as a bare "MCP error -32000: Connection
+ * closed" with stderr swallowed, so the one message that would have explained the
+ * problem never reaches anyone. ios_simulator_diagnostics reports it as data.
+ *
+ * No refinement on this schema either: `readConfigFile` needs `.partial()`, which
+ * zod refuses on a refined one, and then any config file stops the server.
  */
 const ConfigSchema = z
   .object({
@@ -73,14 +81,7 @@ const ConfigSchema = z
     /** `simctl boot` is headless; this is what attaches a window. */
     openPath: z.string().min(1).default("/usr/bin/open"),
   })
-  .strict()
-  .superRefine((_cfg, _ctx) => {
-    // Deliberately NOT an error when there is no simulator and no Xcode. An MCP
-    // server that exits on startup shows up in the client as a bare
-    // "MCP error -32000: Connection closed" with stderr swallowed, so the one
-    // message that would have explained the problem never reaches anyone.
-    // ios_simulator_diagnostics reports all of it as data instead.
-  });
+  .strict();
 
 export type Config = z.infer<typeof ConfigSchema> & {
   /**

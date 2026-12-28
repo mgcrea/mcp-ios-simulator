@@ -1,8 +1,11 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { parseSimctlError } from "#/client/simctl";
 import { loadConfig } from "#/config";
-import { ABSENT_CONFIG, connect } from "#test/helpers";
+import { ABSENT_CONFIG, connect, scratchDir } from "#test/helpers";
 
 const READ_TOOLS = [
   "ios_simulator_diagnostics",
@@ -107,6 +110,13 @@ describe("simctl error envelopes", () => {
   });
 });
 
+/** A config file on disk, since the reader is the part under test. */
+const configFile = (content: unknown): string => {
+  const path = join(scratchDir(), "config.json");
+  writeFileSync(path, JSON.stringify(content));
+  return path;
+};
+
 describe("configuration", () => {
   it("keeps the default for a malformed number, and names the variable it ignored", () => {
     const config = loadConfig(
@@ -140,8 +150,16 @@ describe("configuration", () => {
     expect(loadConfig({ IOS_SIMULATOR_ID: "  " }, ABSENT_CONFIG).simulatorId).toBeUndefined();
   });
 
+  it("reads the config file, and lets the environment win field by field", () => {
+    const path = configFile({ preferredSimulator: "agents-iphone", wdaPort: 9000 });
+    const config = loadConfig({ IOS_SIMULATOR_WDA_PORT: "9100" }, path);
+    expect(config.preferredSimulator).toBe("agents-iphone");
+    expect(config.wdaPort).toBe(9100);
+    // A field neither one mentions keeps its default.
+    expect(config.allowWrites).toBe(true);
+  });
+
   it("rejects an unknown key in the config file rather than ignoring it", () => {
-    expect(() => loadConfig({ IOS_SIMULATOR_WDA_PORT: "9100" }, ABSENT_CONFIG)).not.toThrow();
-    expect(loadConfig({ IOS_SIMULATOR_WDA_PORT: "9100" }, ABSENT_CONFIG).wdaPort).toBe(9100);
+    expect(() => loadConfig({}, configFile({ wda_port: 9100 }))).toThrow(/wda_port/);
   });
 });
